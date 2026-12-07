@@ -1,0 +1,5 @@
+site,format,opening cost (€),capacity,clients,demand assigned,utilisation (%),mean distance
+S01,small,225000,3950,13,1877.7,47.5,16.0
+S03,small,250000,3550,43,2365.8,66.6,18.9
+S05,small,240000,3750,31,1984.0,52.9,25.8
+S07,large,380000,5850,53,5551.6,94.9,21.7

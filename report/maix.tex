@@ -1,0 +1,145 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[british]{babel}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage{eurosym}
+\usepackage{microtype}
+
+\graphicspath{{../figures/}}
+\setlist{itemsep=2pt, topsep=4pt}
+\captionsetup{font=small, labelfont=bf}
+\setlength{\parskip}{4pt}
+\setlength{\emergencystretch}{2em}
+
+\title{\textbf{Planning wholesale stores for PackPro in Rivemont}\\[4pt]
+\large Decision Analytics in the AI Era, team project}
+\author{Group G : Walid Ajbar, Millan Das, Elise Deyris }
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent PackPro wants to open cash-and-carry stores in Rivemont, a city where it has no history. We predict the weekly demand of 150 potential clients from 1,400 historical clients, and we use these predictions in a mixed-integer model solved with Gurobi to choose the sites, the store formats and the client assignment within a budget of \euro1.1M. In Stage 1, one Ridge model for all clients leads to three small stores at S01, S03 and S05 and a large store at S07. In Stage 2, we model loyal and non-loyal clients apart and predict loyalty with an SVM. The new plan keeps S03 and S07 but moves the two western stores to S12 and S09. Judged with the Stage 2 estimates, it captures 176 more units per week, a gain of 1.5\%. Most of this gain comes from small clients that the first model saw as worth nothing.
+\end{abstract}
+
+\section{Introduction}
+
+PackPro sells packaging supplies to small and medium firms through cash-and-carry stores, where clients come to collect their goods. It wants to enter Rivemont with a full network designed at once, instead of opening stores one by one as in other cities.
+
+We have three datasets. The historical file describes 1,400 clients from other markets, with their profile, their distance to their store, their loyalty status and their weekly demand. The market study gives the coordinates and the same profile for 150 potential clients in Rivemont, but no demand and no loyalty status. Finally, 12 candidate sites can each host a small or a large store, with a known opening cost and weekly capacity. The budget is \euro1,100,000 and distances are Manhattan distances on a 0 to 100 grid.
+
+We must choose which sites to open, in which format, and which clients each store serves, so that the captured weekly demand is as large as possible. The difficulty is that demand depends on the distance to the store, and this distance depends on our decision. Stage 1 uses one demand model for all clients. Stage 2 separates loyal and non-loyal clients and adds a loyalty classifier. Each stage has its own Python notebook, and all numbers and figures in this document come from these notebooks.
+
+\section{Stage 1: one demand model, then store location}
+
+\subsection{Data and choice of variables}
+
+Historical and potential clients have very close profiles. For example, the mean number of employees is 237 in the historical file and 229 in Rivemont. So a model trained on the historical clients should transfer well.
+
+We can only use inputs that are known for the new clients: the five profile variables, which are employees, area, firm age, monthly transactions and procurement staff, and the distance to the store. The number of products already purchased and the loyalty status are very correlated with demand, at 0.96 and 0.95, but PackPro does not know them in Rivemont, so we leave them out. The coordinates come from other cities and are not used either.
+
+Figure~\ref{fig:s1eda} shows that weekly demand has two groups: many clients buy less than 50 units, and another group buys around 140 units. The small buyers also seem to buy less when the store is far. This was the first sign that one model for all clients may be too simple, which is the question of Stage 2.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{figures/s1_eda_demand.png}
+  \caption{Weekly demand of the 1,400 historical clients and its link with the distance to the store.}
+  \label{fig:s1eda}
+\end{figure}
+
+\subsection{Demand model}
+
+As planned, we fit a linear model of the six variables with Ridge regression. Ridge is a linear regression with a small penalty on the size of the coefficients. We chose it because the profile variables are correlated: a bigger firm has more employees, more area and more transactions at the same time. The features are standardised and the penalty is chosen by 5-fold cross-validation. A linear model is also easy to explain, since its distance coefficient gives the demand lost per unit of distance.
+
+The cross-validated $R^2$ is 0.725 and the mean absolute error is 25.4 units per week, the same as with ordinary least squares. All coefficients have the expected sign. Bigger and older firms buy more, and each extra unit of distance removes 0.42 units of weekly demand, so a client 50 units away buys about 21 units less than a client next to the store. The model still has a clear limit: it over-predicts small clients and under-predicts large ones, because one straight line has to cover two different groups.
+
+\subsection{The distance problem}
+
+The model needs the distance between a client and its store, but we only know this distance once we have chosen the store. As planned in our first submission, we compute the Manhattan distance for each of the $150 \times 12$ client-site pairs and predict the demand of client $i$ if it were served by site $j$:
+\[
+D_{ij} = \max\bigl(0,\ \hat d(\text{profile}_i,\ \text{dist}_{ij})\bigr).
+\]
+The matrix $D$ enters the optimisation as data, so the model stays linear. Negative predictions have no meaning and are set to zero, as the case asks. This happens for 14.7\% of the pairs, always small clients far from a site. Some pairs are up to 167 units apart, far more than in the historical data where the median distance is 18. The model extrapolates there, but these pairs get a demand of zero or close to zero, so the optimisation never uses them.
+
+\subsection{Optimisation model}
+
+Let $I$ be the 150 clients, $J$ the 12 sites and $K = \{\text{small}, \text{large}\}$ the formats, with opening cost $C_{jk}$, weekly capacity $W_{jk}$ and budget $B = \text{\euro}1{,}100{,}000$. The binary variable $Y_{jk}$ is 1 if a store of format $k$ opens at site $j$, and $X_{ij}$ is 1 if client $i$ is served by site $j$.
+\begin{align}
+\max \quad & \sum_{i \in I} \sum_{j \in J} D_{ij} X_{ij} \\
+\text{s.t.} \quad & \sum_{k \in K} Y_{jk} \le 1 && \forall j \in J \quad \text{one format per site} \\
+& \sum_{j \in J} \sum_{k \in K} C_{jk} Y_{jk} \le B && \text{budget} \\
+& \sum_{j \in J} X_{ij} \le 1 && \forall i \in I \quad \text{one store per client at most} \\
+& \sum_{i \in I} D_{ij} X_{ij} \le \sum_{k \in K} W_{jk} Y_{jk} && \forall j \in J \quad \text{capacity} \\
+& X_{ij} \le \sum_{k \in K} Y_{jk} && \forall i \in I,\ j \in J \quad \text{only open sites} \\
+& X_{ij},\ Y_{jk} \in \{0, 1\}.
+\end{align}
+A client may stay unassigned, as the case allows. We do not force a client to its closest store: the model may send it a little further to free capacity for a bigger client, and the loss due to distance is already in $D_{ij}$. The model has 1,824 binary variables and 1,975 constraints, and Gurobi solves it to proven optimality in less than a second.
+
+\subsection{Results}
+
+The Stage 1 plan opens small stores at S01, S03 and S05 and a large store at S07. It costs \euro1,095,000 and captures 11,779 units per week. Table~\ref{tab:s1} and Figure~\ref{fig:s1map} give the details.
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{llrrrrrr}
+    \toprule
+    Site & Format & Cost (\euro) & Capacity & Clients & Demand & Use & Mean dist. \\
+    \midrule
+    S01 & small & 225,000 & 3,950 & 13 & 1,877.7 & 47.5\% & 16.0 \\
+    S03 & small & 250,000 & 3,550 & 43 & 2,365.8 & 66.6\% & 18.9 \\
+    S05 & small & 240,000 & 3,750 & 31 & 1,984.0 & 52.9\% & 25.8 \\
+    S07 & large & 380,000 & 5,850 & 53 & 5,551.6 & 94.9\% & 21.7 \\
+    \midrule
+    Total & & 1,095,000 & 17,100 & 140 & 11,779.1 & & \\
+    \bottomrule
+  \end{tabular}
+  \caption{Stage 1 network. Demand is the predicted weekly demand of the clients assigned to each store.}
+  \label{tab:s1}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.66\textwidth]{figures/s1_map.png}
+  \caption{Stage 1 network. Each line links a client to its store, and the size of a client dot shows its predicted demand.}
+  \label{fig:s1map}
+\end{figure}
+
+The budget is the binding constraint, not the capacity. Only the large store S07 is nearly full, at 95\%. The small stores use 48\% to 67\% of their capacity: they are opened to be close to clients. The 10 clients left unserved are small firms with a predicted demand of zero at every open store. The plan captures 96.3\% of an upper bound of 12,231 units, which every client would reach at its best site with no budget or capacity limit. So the remaining loss comes from distance, not from capacity.
+
+To see how much the budget matters, we solved the model again for budgets from \euro400k to \euro1.7M. Figure~\ref{fig:budget} shows that captured demand rises fast up to about \euro700k and then grows slowly. From \euro1.1M to \euro1.6M, the gain is only about 250 units, or 2\%. The current budget is therefore sensible. A fifth store would mostly bring some clients closer, without reaching much new demand.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.62\textwidth]{figures/s1_budget.png}
+  \caption{Captured weekly demand of the Stage 1 model for different budgets.}
+  \label{fig:budget}
+\end{figure}
+
+\subsection{Difficulties and assumptions}
+
+The main difficulty was the distance, which is both an input of the demand model and a result of the decision. Computing the demand of every client-site pair in advance breaks this loop and keeps a linear model that Gurobi solves quickly. We also assume that each client buys from one store only, that the historical link between profile, distance and demand holds in Rivemont, and that there is no competition between PackPro stores or with other suppliers.
+
+\appendix
+\section{Files and reproduction}
+
+The submission contains the following files.
+\begin{itemize}
+  \item \texttt{stage1.ipynb}: exploration, pooled Ridge model, pairwise demand, Gurobi model, Stage 1 results and budget analysis.
+  \item \texttt{data/}: the three Excel files of the case.
+  \item \texttt{outputs/}: CSV files with the networks, the assignments and the demand matrices.
+  \item \texttt{figures/}: all figures of this document.
+\end{itemize}
+
+\end{document}
